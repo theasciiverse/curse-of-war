@@ -8,9 +8,10 @@
 # the player's machine. Alpine's ncurses searches /etc/terminfo,
 # /usr/share/terminfo, /lib/terminfo and /usr/lib/terminfo, which covers
 # the common distributions. macOS links the system ncurses, which every Mac
-# has. No Windows build: the ncurses frontend relies on SIGALRM, pause()
-# and non-blocking reads from stdin, none of which exist in a Windows
-# console.
+# has; both architectures on the Intel runner. Windows x64 and ARM64
+# (<id>-<target>.zip): MSYS2 clang against PDCurses, with
+# asciiverse/win/cow-win.h standing in for SIGALRM, pause() and the
+# non-blocking reads from stdin (PATCHES.md).
 
 name: release
 
@@ -71,7 +72,9 @@ jobs:
         include:
           - { target: x86_64-apple-darwin, arch: x86_64 }
           - { target: aarch64-apple-darwin, arch: arm64 }
-    runs-on: macos-15
+    # Intel runner for both: the arm64 ones were often not available,
+    # and -arch builds either architecture there
+    runs-on: macos-15-intel
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -96,8 +99,57 @@ jobs:
           name: ${{ matrix.target }}
           path: dist/*
 
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-gnu, runner: windows-2025, sys: UCRT64, pkg: mingw-w64-ucrt-x86_64 }
+          - { target: aarch64-pc-windows-gnu, runner: windows-11-arm, sys: CLANGARM64, pkg: mingw-w64-clang-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      # keep LF: patches and shell scripts break on CRLF
+      - run: git config --global core.autocrlf false
+        shell: pwsh
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.sys }}
+          update: false
+          install: git make patch zip  ${{ matrix.pkg }}-clang 
+
+      - name: Build
+        env:
+          CC: clang
+          CXX: clang++
+          TARGET: ${{ matrix.target }}
+        run: |
+          sh asciiverse/build-windows.sh
+
+      - name: Package for av
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p stage dist
+          cp curseofwar.exe LICENSE README stage/
+          (cd stage && zip -qr "../dist/$ID-$TARGET.zip" .)
+          for f in $(find stage -name '*.exe'); do echo "$f:"; objdump -p "$f" | sed -n 's/^[[:space:]]*DLL Name: /  /p'; done
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
   release:
-    needs: [linux, macos]
+    needs: [linux, macos, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
